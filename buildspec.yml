@@ -1,0 +1,61 @@
+# buildspec.yml — instructions AWS CodeBuild runs on every pipeline trigger.
+# This maps 1:1 to Stage 2 (Build) and the hand-off to Stage 3 (Deploy) of your
+# CI/CD plan: build each service image, push both an immutable :<git-sha> tag and
+# a moving :uat tag to ECR, then tell EC2 (via SSM) to roll the containers.
+#
+# Required env vars (set these on the CodeBuild project, NOT here):
+#   AWS_ACCOUNT_ID   e.g. 123456789012
+#   AWS_DEFAULT_REGION e.g. ap-south-1
+#   EC2_INSTANCE_ID  the target UAT instance, e.g. i-0abc123...
+#
+# ECR repositories expected (create once): mini-findiq/auth-service,
+#   mini-findiq/chatbot-service, mini-findiq/frontend
+
+version: 0.2
+
+env:
+  variables:
+    SERVICES: "auth-service company-service chatbot-service frontend"
+
+phases:
+  pre_build:
+    commands:
+      - echo "== Logging in to Amazon ECR =="
+      - ECR_REGISTRY="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_DEFAULT_REGION}.amazonaws.com"
+      - aws ecr get-login-password --region "$AWS_DEFAULT_REGION" | docker login --username AWS --password-stdin "$ECR_REGISTRY"
+      # Immutable tag = the exact git commit. This is what lets us roll back.
+      - GIT_SHA="${CODEBUILD_RESOLVED_SOURCE_VERSION:-manual-$(date +%s)}"
+      - echo "Building git sha $GIT_SHA"
+
+  build:
+    commands:
+      - |
+        for svc in $SERVICES; do
+          echo "== Building $svc =="
+          if [ "$svc" = "frontend" ]; then CTX="frontend"; else CTX="services/$svc"; fi
+          REPO="$ECR_REGISTRY/mini-findiq/$svc"
+          docker build -t "$REPO:$GIT_SHA" -t "$REPO:uat" "$CTX"
+        done
+
+  post_build:
+    commands:
+      - |
+        for svc in $SERVICES; do
+          REPO="$ECR_REGISTRY/mini-findiq/$svc"
+          echo "== Pushing $svc =="
+          docker push "$REPO:$GIT_SHA"
+          docker push "$REPO:uat"
+        done
+      - echo "== Triggering deploy on EC2 via SSM =="
+      # We ask EC2 to run the deploy script that already lives on the instance,
+      # passing the git sha so it pulls exactly these images. --output text keeps
+      # logs readable in CodeBuild.
+      - |
+        aws ssm send-command \
+          --instance-ids "$EC2_INSTANCE_ID" \
+          --document-name "AWS-RunShellScript" \
+          --comment "Deploy mini-findiq $GIT_SHA" \
+          --parameters "commands=['sudo bash /opt/mini-findiq/deploy.sh $GIT_SHA']" \
+          --region "$AWS_DEFAULT_REGION" \
+          --output text
+      - echo "Deploy command sent. Watch EC2 / CloudWatch for health-check results."

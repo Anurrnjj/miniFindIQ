@@ -1,0 +1,83 @@
+# Local development stack. This is your practice ground BEFORE touching AWS.
+# `docker compose up --build` brings up the whole app the way the real system runs:
+# every service in its own container, talking over a private network.
+#
+# On AWS you will NOT use compose — the pipeline runs each container individually
+# on EC2. But compose is the fastest way to learn Docker locally.
+
+services:
+  postgres:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_USER: findiq
+      POSTGRES_PASSWORD: findiq
+      # One DB is created here; init.sql adds the rest.
+      POSTGRES_DB: postgres
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    ports:
+      - "5432:5432"
+    healthcheck:
+      # -d postgres targets a DB that always exists, so the probe doesn't log a
+      # harmless-but-noisy FATAL about a "findiq" database we never create.
+      test: ["CMD-SHELL", "pg_isready -U findiq -d postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  auth-service:
+    build: ./services/auth-service
+    environment:
+      DATABASE_URL: "host=postgres user=findiq password=findiq dbname=auth_db port=5432 sslmode=disable"
+      JWT_SECRET: "local-dev-secret-change-me"
+      PORT: "8001"
+    ports:
+      - "8001:8001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  company-service:
+    build: ./services/company-service
+    environment:
+      DATABASE_URL: "host=postgres user=findiq password=findiq dbname=company_db port=5432 sslmode=disable"
+      # This is how company-service finds auth-service — an env var, never a hardcoded host.
+      AUTH_SERVICE_URL: "http://auth-service:8001"
+      PORT: "8002"
+    ports:
+      - "8002:8002"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      auth-service:
+        condition: service_started
+
+  chatbot-service:
+    build: ./services/chatbot-service
+    environment:
+      DATABASE_URL: "postgresql://findiq:findiq@postgres:5432/chatbot_db"
+      OPENROUTER_API_KEY: ""
+      PORT: "8010"
+    ports:
+      - "8010:8010"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  frontend:
+    build: ./frontend
+    environment:
+      # Server-side URLs use the compose service names as hostnames.
+      AUTH_SERVICE_URL: "http://auth-service:8001"
+      COMPANY_SERVICE_URL: "http://company-service:8002"
+      CHATBOT_SERVICE_URL: "http://chatbot-service:8010"
+    ports:
+      - "3000:3000"
+    depends_on:
+      - auth-service
+      - company-service
+      - chatbot-service
+
+volumes:
+  pgdata:

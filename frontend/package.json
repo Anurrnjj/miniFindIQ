@@ -1,0 +1,23 @@
+{
+  "name": "mini-findiq-frontend",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev -p 3001",
+    "build": "next build",
+    "build:uat": "NEXT_PUBLIC_ENVIRONMENT=uat next build",
+    "start": "next start -p 3000",
+    "type-check": "tsc --noEmit",
+    "lint": "next lint"
+  },
+  "dependencies": {
+    "next": "15.1.3",
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "20.17.10",
+    "@types/react": "18.3.18",
+    "typescript": "5.7.2"
+  }
+}
